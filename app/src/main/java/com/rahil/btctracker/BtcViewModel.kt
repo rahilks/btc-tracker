@@ -40,10 +40,8 @@ data class UiState(
     /** Lowest and highest price in the selected chart, or null without data. */
     val lowHigh: Pair<Double, Double>?
         get() = when (chartType) {
-            ChartType.LINE -> chartPoints.takeIf { it.size >= 2 }
-                ?.let { pts -> pts.minOf { it.price } to pts.maxOf { it.price } }
-            ChartType.CANDLES -> chartCandles.takeIf { it.isNotEmpty() }
-                ?.let { cs -> cs.minOf { it.low } to cs.maxOf { it.high } }
+            ChartType.LINE -> lowHighOfPoints(chartPoints)
+            ChartType.CANDLES -> lowHighOfCandles(chartCandles)
         }
 
     /** Change over the selected range, in percent. */
@@ -64,6 +62,14 @@ data class UiState(
             return if (first == 0.0) null else (last - first) / first * 100
         }
 }
+
+/** Lowest and highest price of [points], or null with fewer than two. */
+fun lowHighOfPoints(points: List<PricePoint>): Pair<Double, Double>? =
+    points.takeIf { it.size >= 2 }?.let { pts -> pts.minOf { it.price } to pts.maxOf { it.price } }
+
+/** Lowest low and highest high of [candles], or null when empty. */
+fun lowHighOfCandles(candles: List<Candle>): Pair<Double, Double>? =
+    candles.takeIf { it.isNotEmpty() }?.let { cs -> cs.minOf { it.low } to cs.maxOf { it.high } }
 
 /** Appends the live price to [history] when it is newer than its last point. */
 fun mergeLive(history: List<PricePoint>, live: Double?, liveTime: Long?): List<PricePoint> {

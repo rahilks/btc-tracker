@@ -1,12 +1,12 @@
 package com.rahil.btctracker
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -17,50 +17,8 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-
-/** Index of the line point nearest x, for [count] points spread edge to edge. */
-fun lineIndexAt(x: Float, width: Float, count: Int): Int {
-    if (count < 2) return 0
-    return Math.round(x / width * (count - 1)).coerceIn(0, count - 1)
-}
-
-/** Index of the candle under x, for [count] equal-width slots. */
-fun slotIndexAt(x: Float, width: Float, count: Int): Int {
-    if (count < 1) return 0
-    return (x / width * count).toInt().coerceIn(0, count - 1)
-}
-
-/**
- * Tap, or long-press and drag, to scrub. [onScrub] gets the touch x and the
- * nearest index (line point by default), or (null, null) on release.
- */
-fun Modifier.scrubGestures(
-    count: Int,
-    indexAt: (x: Float, width: Float, count: Int) -> Int = ::lineIndexAt,
-    onScrub: (x: Float?, index: Int?) -> Unit,
-): Modifier = this
-    .pointerInput(count) {
-        detectTapGestures(
-            onPress = { o ->
-                onScrub(o.x, indexAt(o.x, size.width.toFloat(), count))
-                tryAwaitRelease()
-                onScrub(null, null)
-            }
-        )
-    }
-    .pointerInput(count) {
-        detectDragGesturesAfterLongPress(
-            onDrag = { change, _ ->
-                val x = change.position.x
-                onScrub(x, indexAt(x, size.width.toFloat(), count))
-            },
-            onDragEnd = { onScrub(null, null) },
-            onDragCancel = { onScrub(null, null) },
-        )
-    }
 
 /** Down-samples to at most [max] points so long ranges stay smooth to draw. */
 fun downsample(points: List<PricePoint>, max: Int): List<PricePoint> {
@@ -70,8 +28,10 @@ fun downsample(points: List<PricePoint>, max: Int): List<PricePoint> {
 }
 
 /**
- * Line chart with a gradient fill. Touch (tap, or long-press and drag) to scrub:
- * [onScrub] gets the touched point, or null when released.
+ * Line chart with a gradient fill, drawn edge to edge from [points] (the
+ * part of the chart that is visible). Touch to scrub: [onScrub] gets the
+ * touched point, or null when released. Pinch, pan and double-tap are
+ * reported through [onZoom], [onPan] and [onDoubleTap].
  */
 @Composable
 fun PriceChart(
@@ -79,14 +39,23 @@ fun PriceChart(
     lineColor: Color,
     modifier: Modifier = Modifier,
     onScrub: (PricePoint?) -> Unit = {},
+    onZoom: (factor: Float, focus: Float) -> Unit = { _, _ -> },
+    onPan: (fraction: Float) -> Unit = {},
+    onDoubleTap: () -> Unit = {},
 ) {
     val pts = remember(points) { downsample(points, 600) }
     var touchX by remember { mutableStateOf<Float?>(null) }
+    val dotFill = MaterialTheme.colorScheme.background
+    val guide = MaterialTheme.colorScheme.outline
+    // The gesture detector lives across recompositions; always call the latest callbacks.
+    val currentOnZoom by rememberUpdatedState(onZoom)
+    val currentOnPan by rememberUpdatedState(onPan)
 
     Canvas(
         modifier
             .testTag("price_chart")
-            .scrubGestures(pts.size) { x, i ->
+            .zoomGestures({ f, c -> currentOnZoom(f, c) }, { currentOnPan(it) })
+            .scrubGestures(pts, pts.size, onDoubleTap = onDoubleTap) { x, i ->
                 touchX = x
                 onScrub(i?.let { pts.getOrNull(it) })
             }
@@ -114,7 +83,7 @@ fun PriceChart(
         drawPath(fill, Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.35f), Color.Transparent)))
         drawPath(line, lineColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-        // Pulsing-dot stand-in: mark the newest point.
+        // Mark the newest visible point.
         val lastI = pts.size - 1
         drawCircle(lineColor, radius = 4.dp.toPx(), center = Offset(xOf(lastI), yOf(pts[lastI].price)))
 
@@ -122,11 +91,11 @@ fun PriceChart(
             val i = lineIndexAt(tx, w, pts.size)
             val x = xOf(i)
             drawLine(
-                Color.Gray, Offset(x, 0f), Offset(x, size.height),
+                guide, Offset(x, 0f), Offset(x, size.height),
                 strokeWidth = 1.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)),
             )
-            drawCircle(Color.White, radius = 6.dp.toPx(), center = Offset(x, yOf(pts[i].price)))
+            drawCircle(dotFill, radius = 6.dp.toPx(), center = Offset(x, yOf(pts[i].price)))
             drawCircle(lineColor, radius = 4.dp.toPx(), center = Offset(x, yOf(pts[i].price)))
         }
     }
