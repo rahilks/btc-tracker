@@ -21,6 +21,47 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
+/** Index of the line point nearest x, for [count] points spread edge to edge. */
+fun lineIndexAt(x: Float, width: Float, count: Int): Int {
+    if (count < 2) return 0
+    return Math.round(x / width * (count - 1)).coerceIn(0, count - 1)
+}
+
+/** Index of the candle under x, for [count] equal-width slots. */
+fun slotIndexAt(x: Float, width: Float, count: Int): Int {
+    if (count < 1) return 0
+    return (x / width * count).toInt().coerceIn(0, count - 1)
+}
+
+/**
+ * Tap, or long-press and drag, to scrub. [onScrub] gets the touch x and the
+ * nearest index (line point by default), or (null, null) on release.
+ */
+fun Modifier.scrubGestures(
+    count: Int,
+    indexAt: (x: Float, width: Float, count: Int) -> Int = ::lineIndexAt,
+    onScrub: (x: Float?, index: Int?) -> Unit,
+): Modifier = this
+    .pointerInput(count) {
+        detectTapGestures(
+            onPress = { o ->
+                onScrub(o.x, indexAt(o.x, size.width.toFloat(), count))
+                tryAwaitRelease()
+                onScrub(null, null)
+            }
+        )
+    }
+    .pointerInput(count) {
+        detectDragGesturesAfterLongPress(
+            onDrag = { change, _ ->
+                val x = change.position.x
+                onScrub(x, indexAt(x, size.width.toFloat(), count))
+            },
+            onDragEnd = { onScrub(null, null) },
+            onDragCancel = { onScrub(null, null) },
+        )
+    }
+
 /** Down-samples to at most [max] points so long ranges stay smooth to draw. */
 fun downsample(points: List<PricePoint>, max: Int): List<PricePoint> {
     if (points.size <= max || max < 2) return points
@@ -42,34 +83,12 @@ fun PriceChart(
     val pts = remember(points) { downsample(points, 600) }
     var touchX by remember { mutableStateOf<Float?>(null) }
 
-    fun indexAt(x: Float, width: Float): Int {
-        if (pts.size < 2) return 0
-        return (x / width * (pts.size - 1)).toInt().coerceIn(0, pts.size - 1)
-    }
-
     Canvas(
         modifier
             .testTag("price_chart")
-            .pointerInput(pts) {
-                detectTapGestures(
-                    onPress = { o ->
-                        touchX = o.x
-                        onScrub(pts.getOrNull(indexAt(o.x, size.width.toFloat())))
-                        tryAwaitRelease()
-                        touchX = null
-                        onScrub(null)
-                    }
-                )
-            }
-            .pointerInput(pts) {
-                detectDragGesturesAfterLongPress(
-                    onDrag = { change, _ ->
-                        touchX = change.position.x
-                        onScrub(pts.getOrNull(indexAt(change.position.x, size.width.toFloat())))
-                    },
-                    onDragEnd = { touchX = null; onScrub(null) },
-                    onDragCancel = { touchX = null; onScrub(null) },
-                )
+            .scrubGestures(pts.size) { x, i ->
+                touchX = x
+                onScrub(i?.let { pts.getOrNull(it) })
             }
     ) {
         if (pts.size < 2) return@Canvas
@@ -100,7 +119,7 @@ fun PriceChart(
         drawCircle(lineColor, radius = 4.dp.toPx(), center = Offset(xOf(lastI), yOf(pts[lastI].price)))
 
         touchX?.let { tx ->
-            val i = indexAt(tx, w)
+            val i = lineIndexAt(tx, w, pts.size)
             val x = xOf(i)
             drawLine(
                 Color.Gray, Offset(x, 0f), Offset(x, size.height),

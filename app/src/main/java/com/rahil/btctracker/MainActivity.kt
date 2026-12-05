@@ -61,16 +61,48 @@ class MainActivity : ComponentActivity() {
 
 private val usd: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
-private fun formatTime(millis: Long, range: PriceRange): String {
-    val pattern = if (range == PriceRange.ONE_DAY) "MMM d, h:mm a" else "MMM d, yyyy"
+/** Whole dollars for big prices; cents (or finer) for early-history prices. */
+private fun compactUsd(p: Double): String = when {
+    p >= 1000 -> "$" + String.format(Locale.US, "%,.0f", p)
+    p >= 1 -> "$" + String.format(Locale.US, "%,.2f", p)
+    else -> "$" + String.format(Locale.US, "%.4f", p)
+}
+
+private fun formatTime(millis: Long, range: PriceRange, candle: Boolean = false): String {
+    val pattern = when {
+        range == PriceRange.ALL && candle -> "MMM yyyy"
+        range == PriceRange.ONE_DAY || range == PriceRange.ONE_MONTH && candle -> "MMM d, h:mm a"
+        else -> "MMM d, yyyy"
+    }
     return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(millis))
+}
+
+@Composable
+private fun ChartTypeToggle(selected: ChartType, onSelect: (ChartType) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ChartType.entries.forEach { t ->
+            FilterChip(
+                selected = t == selected,
+                onClick = { onSelect(t) },
+                label = { Text(if (t == ChartType.LINE) "Line" else "Candles", fontSize = 12.sp) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = Color(0xFF2A2F3A),
+                    selectedLabelColor = Color.White,
+                    labelColor = Color.Gray,
+                ),
+                modifier = Modifier
+                    .height(30.dp)
+                    .testTag("type_${t.name.lowercase()}"),
+            )
+        }
+    }
 }
 
 @Composable
 fun BtcScreen(vm: BtcViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
-    var scrub by remember { mutableStateOf<PricePoint?>(null) }
-    val chartPoints = state.chartPoints
+    var scrubPoint by remember { mutableStateOf<PricePoint?>(null) }
+    var scrubCandle by remember { mutableStateOf<Candle?>(null) }
     val change = state.changePercent
     val color = if ((change ?: 0.0) >= 0) Up else Down
 
@@ -80,10 +112,21 @@ fun BtcScreen(vm: BtcViewModel = viewModel()) {
             .safeDrawingPadding()
             .padding(20.dp)
     ) {
-        Text("Bitcoin · BTC", color = Color.Gray, fontSize = 16.sp)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Bitcoin · BTC", color = Color.Gray, fontSize = 16.sp)
+            ChartTypeToggle(state.chartType) {
+                scrubPoint = null; scrubCandle = null
+                vm.selectChartType(it)
+            }
+        }
         Spacer(Modifier.height(4.dp))
 
-        val shownPrice = scrub?.price ?: state.livePrice ?: chartPoints.lastOrNull()?.price
+        val shownPrice = scrubCandle?.close ?: scrubPoint?.price ?: state.livePrice
+            ?: state.chartPoints.lastOrNull()?.price ?: state.chartCandles.lastOrNull()?.close
         Text(
             shownPrice?.let(usd::format) ?: "—",
             fontSize = 36.sp,
@@ -91,18 +134,26 @@ fun BtcScreen(vm: BtcViewModel = viewModel()) {
             color = Color.White,
             modifier = Modifier.testTag("price"),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (scrub != null) {
-                Text(formatTime(scrub!!.timeMillis, state.range), color = Color.Gray)
-            } else {
-                change?.let {
-                    Text(
-                        String.format(Locale.US, "%s%,.2f%% (%s)", if (it >= 0) "▲ " else "▼ ", kotlin.math.abs(it), state.range.label),
-                        color = color,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.testTag("change"),
-                    )
-                }
+        val sc = scrubCandle
+        val sp = scrubPoint
+        when {
+            sc != null -> {
+                Text(formatTime(sc.timeMillis, state.range, candle = true), color = Color.Gray)
+                Text(
+                    "O ${compactUsd(sc.open)}  H ${compactUsd(sc.high)}  L ${compactUsd(sc.low)}  C ${compactUsd(sc.close)}",
+                    color = if (sc.close >= sc.open) Up else Down,
+                    fontSize = 13.sp,
+                    modifier = Modifier.testTag("ohlc"),
+                )
+            }
+            sp != null -> Text(formatTime(sp.timeMillis, state.range), color = Color.Gray)
+            else -> change?.let {
+                Text(
+                    String.format(Locale.US, "%s%,.2f%% (%s)", if (it >= 0) "▲ " else "▼ ", kotlin.math.abs(it), state.range.label),
+                    color = color,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("change"),
+                )
             }
         }
         state.lastUpdatedMillis?.let {
@@ -121,15 +172,22 @@ fun BtcScreen(vm: BtcViewModel = viewModel()) {
             contentAlignment = Alignment.Center,
         ) {
             when {
-                state.loading && chartPoints.size < 2 -> CircularProgressIndicator(color = BtcOrange)
-                chartPoints.size >= 2 -> PriceChart(
-                    points = chartPoints,
+                state.hasChart && state.chartType == ChartType.LINE -> PriceChart(
+                    points = state.chartPoints,
                     lineColor = color,
                     modifier = Modifier.fillMaxSize(),
-                    onScrub = { scrub = it },
+                    onScrub = { scrubPoint = it },
                 )
+                state.hasChart -> CandleChart(
+                    candles = state.chartCandles,
+                    upColor = Up,
+                    downColor = Down,
+                    modifier = Modifier.fillMaxSize(),
+                    onScrub = { scrubCandle = it },
+                )
+                state.loading -> CircularProgressIndicator(color = BtcOrange)
             }
-            if (state.error != null && chartPoints.size < 2) {
+            if (state.error != null && !state.hasChart) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(state.error!!, color = Down)
                     Spacer(Modifier.height(8.dp))
@@ -138,11 +196,11 @@ fun BtcScreen(vm: BtcViewModel = viewModel()) {
             }
         }
 
-        if (chartPoints.size >= 2) {
+        state.lowHigh?.let { (low, high) ->
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Low " + usd.format(chartPoints.minOf { it.price }), color = Color.Gray, fontSize = 13.sp)
-                Text("High " + usd.format(chartPoints.maxOf { it.price }), color = Color.Gray, fontSize = 13.sp)
+                Text("Low " + usd.format(low), color = Color.Gray, fontSize = 13.sp)
+                Text("High " + usd.format(high), color = Color.Gray, fontSize = 13.sp)
             }
         }
 
@@ -152,7 +210,7 @@ fun BtcScreen(vm: BtcViewModel = viewModel()) {
             PriceRange.entries.forEach { r ->
                 FilterChip(
                     selected = r == state.range,
-                    onClick = { scrub = null; vm.selectRange(r) },
+                    onClick = { scrubPoint = null; scrubCandle = null; vm.selectRange(r) },
                     label = { Text(r.label) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = BtcOrange,

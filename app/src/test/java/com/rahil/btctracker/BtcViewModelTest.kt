@@ -31,6 +31,11 @@ class BtcViewModelTest {
             if (failHistory) throw IOException("boom")
             return listOf(PricePoint(1, 50.0), PricePoint(2, 80.0))
         }
+        val candleRequests = mutableListOf<PriceRange>()
+        override suspend fun fetchCandles(range: PriceRange): List<Candle> {
+            candleRequests += range
+            return listOf(Candle(0, 40.0, 60.0, 30.0, 50.0))
+        }
     }
 
     @Before fun setUp() = Dispatchers.setMain(dispatcher)
@@ -74,5 +79,27 @@ class BtcViewModelTest {
         scope.runCurrent()
         assertNotNull(vm.state.value.error)
         assertFalse(vm.state.value.loading)
+    }
+
+    @Test
+    fun candlesModeFetchesCandlesAndFoldsInLivePrice() {
+        val fake = FakeSource()
+        // Live time 30 min into the first (hourly) candle's period.
+        val vm = BtcViewModel(fake, clock = { 30 * 60_000L })
+        scope.runCurrent()
+        vm.selectChartType(ChartType.CANDLES)
+        scope.runCurrent()
+
+        val s = vm.state.value
+        assertEquals(listOf(PriceRange.ONE_DAY), fake.candleRequests)
+        assertEquals(1, s.chartCandles.size)
+        // Live price 100 becomes the close and the new high.
+        assertEquals(Candle(0, 40.0, 100.0, 30.0, 100.0), s.chartCandles.single())
+        assertEquals(30.0 to 100.0, s.lowHigh)
+        assertEquals(150.0, s.changePercent!!, 1e-9)
+
+        vm.selectRange(PriceRange.ONE_YEAR)
+        scope.runCurrent()
+        assertEquals(listOf(PriceRange.ONE_DAY, PriceRange.ONE_YEAR), fake.candleRequests)
     }
 }
